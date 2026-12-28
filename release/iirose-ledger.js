@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.2';
-  const VERSION_CODE = 3;
+  const VERSION = '0.1.3';
+  const VERSION_CODE = 4;
   try { window.__IIROSE_LEDGER_VERSION__ = VERSION; } catch (e) { }
   if (window.__IIROSE_LEDGER__) return;   // 幂等：重复注入只跑一次
 
@@ -234,6 +234,8 @@
   let diagFrames = [];             // 最近 g/f/+ 帧原文（诊断用）
   let lastBankRaw = null;          // 最近一次银行回包（诊断用）
   let hookInstalls = 0;            // socket 钩子装了次数（诊断：怀疑重复钩子导致重复记账）
+  let lastMailFrame = '';          // 上一帧 @* 原文（钩子叠加兜底去重）
+  let lastMailFrameAt = 0;
   let lastError = '';
   let saveFailed = false;
   let pollTimer = null;
@@ -366,7 +368,10 @@
         return;
       }
       if (c0 === '@') {
-        diagFrames.push({ t: now(), msg: msg.length > 1200 ? msg.slice(0, 1200) + '…[截断]' : msg });
+        const nowTs = now();
+        if (lastMailFrame === msg && nowTs - lastMailFrameAt < 2000) return;  // 同帧被重复送入（钩子叠加兜底）
+        lastMailFrame = msg; lastMailFrameAt = nowTs;
+        diagFrames.push({ t: nowTs, msg: msg.length > 1200 ? msg.slice(0, 1200) + '…[截断]' : msg });
         if (diagFrames.length > 40) diagFrames.shift();
         const inc = parseMailFrame(msg);
         for (let i = 0; i < inc.length; i++) {
@@ -437,7 +442,9 @@
     if (!s) return false;
     let ok = true;
     try {
-      if (typeof s._onmessage === 'function' && !s._onmessage.__ledWrap) {
+      // 只在 socket 对象本身上记一次性标记：站点若把 _onmessage 做成每次读都返回新函数的访问器，
+      // 在函数上打 __ledWrap 会每天 tick 套一层（实测重复记账数随时间增长：5 次 → 24 次）。
+      if (typeof s._onmessage === 'function' && !s.__ledOnMsgHooked) {
         const orig = s._onmessage;
         const w = function () {
           try { if (arguments[0]) handleFrame(arguments[0]); } catch (e) { noteError('收包', e); }
@@ -445,10 +452,11 @@
         };
         w.__ledWrap = true;
         s._onmessage = w;
+        s.__ledOnMsgHooked = true;
         hookedSocket = s;
         hookInstalls++;
       }
-      if (typeof s.send === 'function' && !s.send.__ledWrap) {
+      if (typeof s.send === 'function' && !s.__ledSendHooked) {
         const origSend = s.send;
         const w = function (m) {
           try { handleSend(m); } catch (e) { noteError('发包', e); }
@@ -456,6 +464,7 @@
         };
         w.__ledWrap = true;
         s.send = w;
+        s.__ledSendHooked = true;
         hookedSend = true;
       }
     } catch (e) { ok = false; noteError('挂 socket', e); }
