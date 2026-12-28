@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.1';
-  const VERSION_CODE = 2;
+  const VERSION = '0.1.2';
+  const VERSION_CODE = 3;
   try { window.__IIROSE_LEDGER_VERSION__ = VERSION; } catch (e) { }
   if (window.__IIROSE_LEDGER__) return;   // 幂等：重复注入只跑一次
 
@@ -213,6 +213,7 @@
       conf: normConf(o.conf),
       lastUid: o.lastUid || '',
       lastUname: o.lastUname || '',
+      seenMail: Array.isArray(o.seenMail) ? o.seenMail.slice(-300) : [],
     };
   }
   // #endregion CORE
@@ -232,6 +233,7 @@
   let pendingCoinEvents = [];      // 已记账但尚未在余额里体现的变动 [{t, delta}]
   let diagFrames = [];             // 最近 g/f/+ 帧原文（诊断用）
   let lastBankRaw = null;          // 最近一次银行回包（诊断用）
+  let hookInstalls = 0;            // socket 钩子装了次数（诊断：怀疑重复钩子导致重复记账）
   let lastError = '';
   let saveFailed = false;
   let pollTimer = null;
@@ -364,10 +366,16 @@
         return;
       }
       if (c0 === '@') {
+        diagFrames.push({ t: now(), msg: msg.length > 1200 ? msg.slice(0, 1200) + '…[截断]' : msg });
+        if (diagFrames.length > 40) diagFrames.shift();
         const inc = parseMailFrame(msg);
         for (let i = 0; i < inc.length; i++) {
           const x = inc[i];
           const nm = x.name || '未知';
+          const key = nm + '|' + x.amount + '|' + x.note + '|' + (x.ts || '');
+          if (store.seenMail.indexOf(key) >= 0) continue;   // 同一条信箱记录被重复下发/重复解析
+          store.seenMail.push(key);
+          if (store.seenMail.length > 300) store.seenMail.shift();
           addEntry({ t: x.ts || now(), kind: 'in', amount: x.amount, name: nm, note: x.note, via: 'mail' });
           pendingCoinEvents.push({ t: x.ts || now(), delta: x.amount });
           log('收入 ' + x.amount + ' 来自 ' + nm + (x.note ? '（' + x.note + '）' : ''));
@@ -438,6 +446,7 @@
         w.__ledWrap = true;
         s._onmessage = w;
         hookedSocket = s;
+        hookInstalls++;
       }
       if (typeof s.send === 'function' && !s.send.__ledWrap) {
         const origSend = s.send;
@@ -753,6 +762,7 @@
     lines.push('v' + VERSION + ' · 存储 ' + storageMode + ' · uid=' + (uid || '(未知)') + ' name=' + (username || '(未知)'));
     lines.push('总资产=' + c.total + ' 钞=' + c.coin + ' 存款=' + c.deposit + ' 店铺=' + c.shop + '(净 ' + c.shopNet + ') 欠款=' + c.debt + ' 信用=' + store.state.credit);
     lines.push('entries=' + store.entries.length + ' points=' + store.points.length + ' pending=' + pendingCoinEvents.length + ' lastError=' + (lastError || '(无)'));
+    lines.push('hookInstalls=' + hookInstalls + ' seenMail=' + store.seenMail.length);
     lines.push('lastCoinSeen=' + lastCoinSeen);
     if (lastBankRaw) lines.push('bankRaw=' + JSON.stringify(lastBankRaw));
     lines.push('--- 最近 g/f 帧（' + diagFrames.length + '）---');
@@ -770,7 +780,7 @@
         version: VERSION, at: now(),
         state: store.state, total: currentTotal(), uid: uid, username: username,
         lastCoinSeen: lastCoinSeen, pendingCoinEvents: pendingCoinEvents,
-        bankRaw: lastBankRaw,
+        bankRaw: lastBankRaw, hookInstalls: hookInstalls, seenMail: store.seenMail,
         frames: diagFrames, lastError: lastError, diagText: diagText(),
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -837,11 +847,19 @@
     total: currentTotal,
     requestAll: requestAll,
     setShop: function (v) { store.conf.shopManual = num(v); store.state.shopAuto = null; saveStore(); recordPoint(false); paint(); },
+    reset: function () {
+      const conf = store.conf;
+      store = normLedger({ conf: conf });
+      lastCoinSeen = null; pendingCoinEvents = []; diagFrames = []; lastBankRaw = null; lastError = '';
+      saveStore(); paint();
+      requestAll(0);
+      return true;
+    },
     openPanel: openPanel, closePanel: closePanel,
     diagText: diagText,
     _diag: {
       frames: function () { return diagFrames.slice(); },
-      state: function () { return { state: store.state, lastCoinSeen: lastCoinSeen, pending: pendingCoinEvents.slice(), uid: uid, username: username, hooked: !!(hookedSocket && window.socket === hookedSocket) }; },
+      state: function () { return { state: store.state, lastCoinSeen: lastCoinSeen, pending: pendingCoinEvents.slice(), uid: uid, username: username, hookInstalls: hookInstalls, seenMail: store.seenMail.slice(), hooked: !!(hookedSocket && window.socket === hookedSocket) }; },
     },
   };
 

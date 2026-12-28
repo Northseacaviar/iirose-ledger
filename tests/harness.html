@@ -29,7 +29,7 @@ function mkSelf(name, uid) {
 setTimeout(function () {
   var A = window.__IIROSE_LEDGER__;
   assert('API 已注册', !!A);
-  assert('API 版本 0.1.1', A && A.version === '0.1.1');
+  assert('API 版本 0.1.2', A && A.version === '0.1.2');
   assert('悬浮球已建', !!document.querySelector('[data-iirose-led-fab]'));
   assert('启动时请求了自身信息', window.__sent.indexOf('$1') >= 0, JSON.stringify(window.__sent));
   // 自身信息 → uid
@@ -52,6 +52,9 @@ setTimeout(function () {
     window.socket._onmessage("@*小明>http://x/a.png>'$3 奶茶钱>>1762613420>ffffff");
     var es = A.entries;
     assert('收入入账 1 笔 3', es.length === 1 && es[0].kind === 'in' && es[0].amount === 3 && es[0].name === '小明', JSON.stringify(es));
+    // 同一条信箱帧再下发一次（模拟重复帧）→ 不能重复记账
+    window.socket._onmessage("@*小明>http://x/a.png>'$3 奶茶钱>>1762613420>ffffff");
+    assert('同一信箱帧重复下发只记 1 次', A.entries.length === 1, JSON.stringify(A.entries));
     // 余额变为 103.5 → 被 pending 解释，不产生未归因
     window.socket._onmessage('`$103.5');
     assert('收入后无未归因', A.entries.length === 1, JSON.stringify(A.entries));
