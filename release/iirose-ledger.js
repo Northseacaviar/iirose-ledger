@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.0';
-  const VERSION_CODE = 1;
+  const VERSION = '0.1.1';
+  const VERSION_CODE = 2;
   try { window.__IIROSE_LEDGER_VERSION__ = VERSION; } catch (e) { }
   if (window.__IIROSE_LEDGER__) return;   // 幂等：重复注入只跑一次
 
@@ -231,6 +231,7 @@
   let lastCoinSeen = null;
   let pendingCoinEvents = [];      // 已记账但尚未在余额里体现的变动 [{t, delta}]
   let diagFrames = [];             // 最近 g/f/+ 帧原文（诊断用）
+  let lastBankRaw = null;          // 最近一次银行回包（诊断用）
   let lastError = '';
   let saveFailed = false;
   let pollTimer = null;
@@ -337,11 +338,7 @@
       }
       if (c0 === '>' && msg.charAt(1) === '$') {
         const r = parseBankReply(msg);
-        if (r) {
-          const patch = {};
-          if (r.deposit !== null) patch.deposit = r.deposit;
-          if (Object.keys(patch).length) commitState(patch);
-        }
+        if (r) { lastBankRaw = r; }   // 字段语义待真机核对，暂不覆盖存款（以资料卡 [33] 为准）
         return;
       }
       if (c0 === '+' && msg.charAt(1) !== '$') {
@@ -757,6 +754,7 @@
     lines.push('总资产=' + c.total + ' 钞=' + c.coin + ' 存款=' + c.deposit + ' 店铺=' + c.shop + '(净 ' + c.shopNet + ') 欠款=' + c.debt + ' 信用=' + store.state.credit);
     lines.push('entries=' + store.entries.length + ' points=' + store.points.length + ' pending=' + pendingCoinEvents.length + ' lastError=' + (lastError || '(无)'));
     lines.push('lastCoinSeen=' + lastCoinSeen);
+    if (lastBankRaw) lines.push('bankRaw=' + JSON.stringify(lastBankRaw));
     lines.push('--- 最近 g/f 帧（' + diagFrames.length + '）---');
     for (let i = Math.max(0, diagFrames.length - 12); i < diagFrames.length; i++) lines.push(timeStr(diagFrames[i].t) + ' ' + diagFrames[i].msg.slice(0, 500));
     return lines.join('\n');
@@ -772,6 +770,7 @@
         version: VERSION, at: now(),
         state: store.state, total: currentTotal(), uid: uid, username: username,
         lastCoinSeen: lastCoinSeen, pendingCoinEvents: pendingCoinEvents,
+        bankRaw: lastBankRaw,
         frames: diagFrames, lastError: lastError, diagText: diagText(),
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
