@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.5';
-  const VERSION_CODE = 6;
+  const VERSION = '0.1.6';
+  const VERSION_CODE = 7;
   try { window.__IIROSE_LEDGER_VERSION__ = VERSION; } catch (e) { }
   if (window.__IIROSE_LEDGER__) return;   // 幂等：重复注入只跑一次
 
@@ -564,8 +564,21 @@
     if (delay) setTimeout(run, delay); else run();
   }
 
+  function looksLikeUid(s) { return /^[0-9a-f]{12,14}$/i.test(String(s || '')); }
+  /* 老版本把转出对象记成了 uid（via=transfer 且 name 就是 uid，无 uid 字段）——载入时迁成待解析 */
+  function migrateOldEntries() {
+    let changed = false;
+    for (let i = 0; i < store.entries.length; i++) {
+      const e = store.entries[i];
+      if (!e || e.via !== 'transfer') continue;
+      if (!e.uid && looksLikeUid(e.name)) { e.uid = e.name; e.name = '（解析中）'; changed = true; }
+      if (e.uid && (!e.name || e.name === e.uid || e.name === '（解析中）')) queueResolveUid(e.uid);
+    }
+    if (changed) saveStore();
+  }
   function tick() {
     tryHook();
+    kickProfile();
     requestAll(0);
   }
 
@@ -924,6 +937,7 @@
     try {
       if (!uid && store.lastUid) uid = store.lastUid;
       if (username || store.lastUname) username = username || store.lastUname;
+      migrateOldEntries();
       setTimeout(function () { tryHook(); requestAll(0); }, 1200);
       pollTimer = setInterval(tick, POLL_MS);
       paint();
