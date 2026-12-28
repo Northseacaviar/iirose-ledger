@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.3';
-  const VERSION_CODE = 4;
+  const VERSION = '0.1.4';
+  const VERSION_CODE = 5;
   try { window.__IIROSE_LEDGER_VERSION__ = VERSION; } catch (e) { }
   if (window.__IIROSE_LEDGER__) return;   // 幂等：重复注入只跑一次
 
@@ -606,20 +606,35 @@
     }
     if (ui.listEl) {
       ui.listEl.innerHTML = '';
-      const es = store.entries.slice(-40).reverse();
+      const es = store.entries.slice(-60).reverse();
       if (!es.length) ui.listEl.appendChild(el('div', { color: '#7f8896', padding: '8px 2px' }, '还没有流水。收到转账/打赏或自己转出后自动记下。'));
-      for (let i = 0; i < es.length; i++) {
-        const e = es[i];
-        const row = el('div', { display: 'flex', gap: '6px', padding: '5px 2px', borderBottom: '1px solid #262a33', alignItems: 'baseline' });
-        row.appendChild(el('span', { color: '#7f8896', fontSize: '11px', whiteSpace: 'nowrap' }, timeStr(e.t)));
-        const amt = el('span', { color: e.kind === 'in' ? '#6fd18a' : '#e07a7a', fontWeight: '600', whiteSpace: 'nowrap' },
-          (e.kind === 'in' ? '+' : '−') + fmt(e.amount, 2));
-        row.appendChild(amt);
+      const inCol = el('div', { flex: '1', minWidth: '0' });
+      const outCol = el('div', { flex: '1', minWidth: '0' });
+      const headRow = el('div', { display: 'flex', gap: '10px', margin: '2px 0 4px', fontSize: '11px', color: '#7f98a8' });
+      headRow.appendChild(el('div', { flex: '1' }, '收入'));
+      headRow.appendChild(el('div', { flex: '1' }, '支出'));
+      const makeItem = (e) => {
+        const box = el('div', { padding: '4px 0', borderBottom: '1px solid #232a34' });
+        const l1 = el('div', { display: 'flex', justifyContent: 'space-between', gap: '4px', alignItems: 'baseline' });
+        l1.appendChild(el('span', { color: '#7f8896', fontSize: '10.5px', whiteSpace: 'nowrap' }, timeStr(e.t)));
+        l1.appendChild(el('span', { color: e.kind === 'in' ? '#6fd18a' : '#e07a7a', fontWeight: '600', fontSize: '12px', whiteSpace: 'nowrap' },
+          (e.kind === 'in' ? '+' : '−') + fmt(e.amount, 2)));
+        box.appendChild(l1);
         const who = e.name || '未知';
         const txt = who + (e.note ? ' · ' + e.note : '') + (e.via === 'auto' ? ' 〔自动〕' : '');
-        row.appendChild(el('span', { color: '#c9d1dc', fontSize: '12px', flex: '1', wordBreak: 'break-all' }, txt));
-        ui.listEl.appendChild(row);
+        box.appendChild(el('div', { color: '#c9d1dc', fontSize: '11px', marginTop: '2px', wordBreak: 'break-all', lineHeight: '1.35' }, txt));
+        return box;
+      };
+      for (let i = 0; i < es.length; i++) {
+        const e = es[i];
+        (e.kind === 'in' ? inCol : outCol).appendChild(makeItem(e));
       }
+      if (!inCol.children.length) inCol.appendChild(el('div', { color: '#4e5866', fontSize: '11px', padding: '4px 0' }, '—'));
+      if (!outCol.children.length) outCol.appendChild(el('div', { color: '#4e5866', fontSize: '11px', padding: '4px 0' }, '—'));
+      ui.listEl.appendChild(headRow);
+      const cols = el('div', { display: 'flex', gap: '10px', alignItems: 'flex-start' });
+      cols.appendChild(inCol); cols.appendChild(outCol);
+      ui.listEl.appendChild(cols);
     }
     if (ui.sumEl) {
       let inc = 0, out = 0;

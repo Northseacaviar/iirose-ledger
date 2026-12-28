@@ -29,7 +29,7 @@ function mkSelf(name, uid) {
 setTimeout(function () {
   var A = window.__IIROSE_LEDGER__;
   assert('API 已注册', !!A);
-  assert('API 版本 0.1.3', A && A.version === '0.1.3');
+  assert('API 版本 0.1.4', A && A.version === '0.1.4');
   assert('悬浮球已建', !!document.querySelector('[data-iirose-led-fab]'));
   assert('启动时请求了自身信息', window.__sent.indexOf('$1') >= 0, JSON.stringify(window.__sent));
   // 自身信息 → uid
