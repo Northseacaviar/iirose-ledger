@@ -17,10 +17,10 @@ function assert(name, cond, extra) {
   var r = window.__R || (window.__R = { pass: 0, fail: 0, fails: [] });
   if (cond) r.pass++; else { r.fail++; r.fails.push(name + (extra ? ' → ' + extra : '')); }
 }
-function mkProf(money, dep, debt, credit) {
+function mkProf(money, dep, debt, credit, name) {
   var p = new Array(43).fill('0');
-  p[0] = '1'; p[17] = String(money); p[32] = String(credit); p[33] = String(dep); p[34] = String(debt);
-  return '+' + p.join('"');
+  p[0] = '1'; p[1] = ''; p[2] = name || '测试'; p[17] = String(money); p[32] = String(credit); p[33] = String(dep); p[34] = String(debt);
+  return '+' + p.join('>');
 }
 function mkSelf(name, uid) {
   var p = new Array(20).fill(''); p[0] = name; p[14] = uid;
@@ -29,7 +29,7 @@ function mkSelf(name, uid) {
 setTimeout(function () {
   var A = window.__IIROSE_LEDGER__;
   assert('API 已注册', !!A);
-  assert('API 版本 0.1.4', A && A.version === '0.1.4');
+  assert('API 版本 0.1.5', A && A.version === '0.1.5');
   assert('悬浮球已建', !!document.querySelector('[data-iirose-led-fab]'));
   assert('启动时请求了自身信息', window.__sent.indexOf('$1') >= 0, JSON.stringify(window.__sent));
   // 自身信息 → uid
@@ -60,13 +60,31 @@ setTimeout(function () {
     assert('收入后无未归因', A.entries.length === 1, JSON.stringify(A.entries));
     // 支出：自己转出 10
     window.socket.send('+${"g":"uid456","c":10,"m":"还钱"}');
-    assert('支出入账 1 笔 10', A.entries.length === 2 && A.entries[1].kind === 'out' && A.entries[1].amount === 10, JSON.stringify(A.entries));
+    var e2 = A.entries[A.entries.length - 1];
+    assert('支出入账 1 笔 10', A.entries.length === 2 && e2.kind === 'out' && e2.amount === 10, JSON.stringify(A.entries));
+    assert('转出对象先不显示 uid', e2.name === '（解析中）', JSON.stringify(e2));
+    assert('发起了点名资料查询', window.__sent.indexOf('+&uid456') >= 0, JSON.stringify(window.__sent));
+    window.socket._onmessage(mkProf(93.5, 200, 50, 88, '王五'));
+    assert('资料卡回包补上昵称', A.entries[1].name === '王五', JSON.stringify(A.entries[1]));
     // 余额 93.5 对上
     window.socket._onmessage('`$93.5');
     assert('支出后总笔数仍 2', A.entries.length === 2, JSON.stringify(A.entries));
     // 未归因：余额莫名 +5
     window.socket._onmessage('`$98.5');
     assert('未归因自动记一笔 +5', A.entries.length === 3 && A.entries[2].via === 'auto' && A.entries[2].amount === 5, JSON.stringify(A.entries));
+    // 用户名：公屏帧先认得 uid → 转账时直接显示昵称
+    window.socket._onmessage('"1762612113>http://a.jpg>张三>hi>614530>614530>2>>a1b2c3d4e5f67>xx>134878579237');
+    window.socket.send('+${"g":"a1b2c3d4e5f67","c":4,"m":"水电"}');
+    var e4 = A.entries[A.entries.length - 1];
+    assert('转账对象用聊过的昵称', e4 && e4.kind === 'out' && e4.name === '张三', JSON.stringify(e4));
+    // 未知 uid：先占位，资料卡回包后补名字
+    window.socket.send('+${"g":"9abcdef123456","c":2,"m":""}');
+    var e5 = A.entries[A.entries.length - 1];
+    assert('未知 uid 不显示唯一标识', e5 && e5.name === '（解析中）', JSON.stringify(e5));
+    assert('发起了资料查询', window.__sent.indexOf('+&9abcdef123456') >= 0, JSON.stringify(window.__sent));
+    window.socket._onmessage(mkProf(98.5, 200, 50, 88, '李四'));
+    var e6 = A.entries[A.entries.length - 1];
+    assert('资料卡回包补上昵称', e6.uid === '9abcdef123456' && e6.name === '李四', JSON.stringify(e6));
     assert('资产点已记录', A.points.length >= 2, A.points.length);
     var out = document.getElementById('out');
     out.textContent = JSON.stringify({ pass: window.__R.pass, fail: window.__R.fail, fails: window.__R.fails, total: A.total(), entries: A.entries });

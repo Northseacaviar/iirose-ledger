@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.4';
-  const VERSION_CODE = 5;
+  const VERSION = '0.1.5';
+  const VERSION_CODE = 6;
   try { window.__IIROSE_LEDGER_VERSION__ = VERSION; } catch (e) { }
   if (window.__IIROSE_LEDGER__) return;   // 幂等：重复注入只跑一次
 
@@ -103,14 +103,43 @@
     };
   }
 
-  /* 资料卡回包：+ 且 p[0]=='1' 为完整资料；实测 [17]=金钱 [32]=信用 [33]=存款 [34]=欠款 */
+  function decodeName(s) {
+    const t = String(s || '');
+    try { return decodeURIComponent(t); } catch (e) { return t; }
+  }
+
+  /* 资料卡回包：+1>姓>名>...（站点按 > 分格；[17]=金钱 [32]=信用 [33]=存款 [34]=欠款）
+   * 适配器 FullUserProfileByName 口径：data.slice(1).split('>')，显示名 = p[1]+p[2]。 */
   function parseProfileReply(msg) {
-    if (typeof msg !== 'string' || msg.charAt(0) !== '+') return null;
-    const p = msg.slice(1).split('"');
-    if (p[0] !== '1' || p.length < 36) return null;
+    if (typeof msg !== 'string' || msg.charAt(0) !== '+' || msg.charAt(1) === '$') return null;
+    const p = msg.slice(1).split('>');
+    if (p[0] !== '1' || p.length < 35) return null;
+    const name = (decodeName(p[1] || '') + decodeName(p[2] || '')).trim();
     const money = num(p[17]), deposit = num(p[33]), debt = num(p[34]), credit = num(p[32]);
-    if (money === null && deposit === null && debt === null) return null;
-    return { money: money, deposit: deposit, debt: debt, credit: credit, raw: p };
+    if (money === null && deposit === null && debt === null && !name) return null;
+    return { name: name, money: money, deposit: deposit, debt: debt, credit: credit, donation: num(p[35]), raw: p };
+  }
+
+  /* 从房间公屏 / 私聊 / 弹幕帧里收集 uid → 昵称（这些帧都带 uid） */
+  function parseUserRefs(msg) {
+    const out = [];
+    if (typeof msg !== 'string' || !msg.length) return out;
+    try {
+      if (msg.charAt(0) === '"') {
+        let rest = msg.replace(/^"+/, '');
+        const f = rest.split('>');
+        if (f.length >= 9 && /^\d{9,11}$/.test(f[0])) {
+          // 私聊：ts>uid>name>avatar>...
+          if (/^[0-9a-f]{13}$/i.test(f[1])) out.push({ uid: f[1], name: decodeName(f[2] || '').trim() });
+          // 公屏：ts>avatar>name>content>...>uid(第 9 格)
+          else if (f[8] && /^[0-9a-f]{13}$/i.test(f[8])) out.push({ uid: f[8], name: decodeName(f[2] || '').trim() });
+        }
+      } else if (msg.charAt(0) === '=') {
+        const f = msg.slice(1).split('>');
+        if (f.length >= 8 && f[7] && /^[0-9a-f]{13}$/i.test(f[7])) out.push({ uid: f[7], name: decodeName(f[0] || '').trim() });
+      }
+    } catch (e) { }
+    return out;
   }
 
   /* 信箱帧 @*：记录以 < 分、字段以 > 分；'$' 是转账/打赏（带金额）。
@@ -236,6 +265,10 @@
   let hookInstalls = 0;            // socket 钩子装了次数（诊断：怀疑重复钩子导致重复记账）
   let lastMailFrame = '';          // 上一帧 @* 原文（钩子叠加兜底去重）
   let lastMailFrameAt = 0;
+  const uidNames = {};             // uid → 昵称（从房间/私聊/弹幕帧与资料卡回包学习）
+  const profileQueue = [];         // 待查用户名的 uid 队列（站点同一时刻只允许一个资料查询）
+  let profileInFlight = null;
+  let profileTimer = null;
   let lastError = '';
   let saveFailed = false;
   let pollTimer = null;
@@ -306,7 +339,7 @@
     const entry = {
       id: 'e' + now() + Math.floor(Math.random() * 1000),
       t: e.t || now(), kind: e.kind || 'adj', amount: round4(e.amount || 0),
-      name: e.name || '', note: e.note || '', via: e.via || '',
+      name: e.name || '', note: e.note || '', via: e.via || '', uid: e.uid || '',
     };
     if (!entry.amount) return null;
     store.entries.push(entry);
@@ -331,10 +364,38 @@
   }
 
   /* ---- 帧处理 ---- */
+  function learnUser(u, name) {
+    if (!u || !name) return;
+    if (uidNames[u] === name) return;
+    uidNames[u] = name;
+    let changed = false;
+    for (let i = 0; i < store.entries.length; i++) {
+      const e = store.entries[i];
+      if (e && e.uid === u && e.name !== name) { e.name = name; changed = true; }
+    }
+    if (u === store.lastUid && store.lastUname !== name) { store.lastUname = name; username = name; changed = true; }
+    if (changed) { saveStore(); paint(); }
+  }
+  function queueResolveUid(u) {
+    if (!u || uidNames[u]) return;
+    if (profileQueue.indexOf(u) >= 0 || profileInFlight === u) return;
+    profileQueue.push(u);
+    kickProfile();
+  }
+  function kickProfile() {
+    if (profileInFlight || !profileQueue.length) return;
+    if (!sendRaw('+&' + profileQueue[0])) return;   // socket 未就绪，等下次 tick 再来
+    profileInFlight = profileQueue.shift();
+    if (profileTimer) clearTimeout(profileTimer);
+    profileTimer = setTimeout(() => { profileInFlight = null; profileTimer = null; kickProfile(); }, 1800);
+  }
+
   function handleFrame(msg) {
     if (typeof msg !== 'string' || !msg.length) return;
     const c0 = msg.charAt(0);
     try {
+      const refs = parseUserRefs(msg);
+      for (let i = 0; i < refs.length; i++) learnUser(refs[i].uid, refs[i].name);
       if (c0 === '`' && msg.charAt(1) === '$') {
         const r = parseBalanceReply(msg);
         if (r) onCoin(r.coin);
@@ -348,6 +409,12 @@
       if (c0 === '+' && msg.charAt(1) !== '$') {
         const r = parseProfileReply(msg);
         if (r) {
+          if (profileInFlight) {
+            learnUser(profileInFlight, r.name);
+            profileInFlight = null;
+            if (profileTimer) { clearTimeout(profileTimer); profileTimer = null; }
+            kickProfile();
+          } else if (r.name && uid) learnUser(uid, r.name);
           const patch = {};
           if (r.money !== null) patch.coin = r.money;
           if (r.deposit !== null) patch.deposit = r.deposit;
@@ -427,10 +494,11 @@
     try {
       const t = parseTransferOut(msg);
       if (!t) return;
-      let name = t.uid;
-      addEntry({ t: now(), kind: 'out', amount: t.amount, name: name, note: t.note, via: 'transfer' });
+      const known = uidNames[t.uid] || '';
+      addEntry({ t: now(), kind: 'out', amount: t.amount, name: known || '（解析中）', uid: t.uid, note: t.note, via: 'transfer' });
       pendingCoinEvents.push({ t: now(), delta: -t.amount });
-      log('支出 ' + t.amount + ' → ' + name + (t.note ? '（' + t.note + '）' : ''));
+      queueResolveUid(t.uid);
+      log('支出 ' + t.amount + ' → ' + (known || t.uid) + (t.note ? '（' + t.note + '）' : ''));
       saveStore(); paint();
       requestAll(1200);
     } catch (e) { noteError('处理发送', e); }
@@ -484,7 +552,12 @@
   function requestBank() { return sendRaw('>*'); }
   function requestProfile() {
     if (!uid) return false;
-    return sendRaw('+&' + uid);
+    if (profileInFlight || profileQueue.length) return false;   // 同一时刻只发一个资料查询，回包无来源可辨
+    if (!sendRaw('+&' + uid)) return false;
+    profileInFlight = uid;
+    if (profileTimer) clearTimeout(profileTimer);
+    profileTimer = setTimeout(() => { profileInFlight = null; profileTimer = null; kickProfile(); }, 1800);
+    return true;
   }
   function requestAll(delay) {
     const run = () => { requestBalance(); requestBank(); if (uid) requestProfile(); else requestSelf(); };

@@ -31,15 +31,31 @@ ok('银行 raw 留存', bk && Array.isArray(bk.raw) && bk.raw.length === 7);
 console.log('-- 资料卡 --');
 function prof(vals) {
   const p = new Array(43).fill('0');
-  p[0] = '1'; p[17] = vals.money; p[32] = vals.credit; p[33] = vals.deposit; p[34] = vals.debt;
-  return '+' + p.join('"');
+  p[0] = '1'; p[1] = ''; p[2] = '测试'; p[17] = vals.money; p[32] = vals.credit; p[33] = vals.deposit; p[34] = vals.debt;
+  return '+' + p.join('>');
 }
 const pr = sandbox.parseProfileReply(prof({ money: '123.45', credit: '88', deposit: '500.5', debt: '20' }));
 ok('资料卡 money', pr && pr.money === 123.45);
 ok('资料卡 deposit', pr && pr.deposit === 500.5);
 ok('资料卡 debt', pr && pr.debt === 20);
 ok('资料卡 credit', pr && pr.credit === 88);
-ok('非完整资料返回 null', sandbox.parseProfileReply('+0"x"') === null);
+ok('资料卡 name', pr && pr.name === '测试', pr && pr.name);
+ok('非完整资料返回 null', sandbox.parseProfileReply('+0>x') === null);
+ok('资料卡名字支持 URL 编码', (() => {
+  const p2 = prof({ money: '1', credit: '0', deposit: '0', debt: '0' }).split('>');
+  p2[1] = '%E5%8C%97'; p2[2] = '%E6%B5%B7';
+  const r = sandbox.parseProfileReply(p2.join('>'));
+  return r && r.name === '北海';
+})());
+
+console.log('-- uid → 昵称 --');
+const pr1 = sandbox.parseUserRefs('"1762612113>http://a.jpg>上学>你好世界>614530>614530>2>>679a51f1d4893>xx>134878579237');
+ok('公屏帧取 uid 与名字', pr1.length === 1 && pr1[0].uid === '679a51f1d4893' && pr1[0].name === '上学', JSON.stringify(pr1));
+const pr2 = sandbox.parseUserRefs('""1762612179>679a67a46f713>小学>cartoon/602178>你好啊>ffffff>>da9f9a>2>>212728326559');
+ok('私聊帧取 uid 与名字', pr2.length === 1 && pr2[0].uid === '679a67a46f713' && pr2[0].name === '小学', JSON.stringify(pr2));
+const pr3 = sandbox.parseUserRefs('=上学>饿啊 测试>614530>614530>2>http://a.jpg>1762413398>679a51f1d4893>>1866>57>2,100,0.5>f160');
+ok('弹幕帧取 uid 与名字', pr3.length === 1 && pr3[0].uid === '679a51f1d4893' && pr3[0].name === '上学', JSON.stringify(pr3));
+ok('非用户帧返回空', sandbox.parseUserRefs('@*小明>a>1').length === 0);
 
 console.log('-- 自身信息 --');
 ok('自身信息解析 uid/username', (() => {
